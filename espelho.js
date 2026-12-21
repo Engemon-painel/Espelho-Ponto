@@ -1,0 +1,173 @@
+// =====================================================================
+// ESPELHO DE PONTO INDIVIDUAL (NOVO 21/12/2026)
+// Tudo vem do bh.xlsx (planilha "Controle de Ponto - HE - BH", no Painel-dados privado):
+//   aba "Espelho de ponto"  → batidas de todos
+//   aba "Organograma"       → função, CPF e data de nascimento (só para o PRIMEIRO acesso)
+//   aba "ACESSOS_ESPELHO"   → senha criada pelo próprio colaborador no painel
+//                              (gravada pelo fluxo "BH - Gravar justificativa"; a planilha
+//                              guarda só a chave embaralhada — a senha nunca é gravada)
+// Grava (pasta pública): espelho/<código>.json, um por pessoa, CRIPTOGRAFADO:
+//   - os dados vão trancados com uma chave da pessoa (K), que só existe aqui no gerador
+//     (vem do segredo ESPELHO_CHAVE do GitHub) e dentro do arquivo, embrulhada:
+//       w2 = K trancada com a SENHA que a pessoa criou   (se ela já criou)
+//       w1 = K trancada com CPF + data de nascimento     (só enquanto ela não criou a senha)
+//   Sem a senha (ou, no 1º acesso, sem CPF + nascimento) o arquivo não abre.
+// Guarda até 6 folhas por pessoa.
+// Uso: ESPELHO_CHAVE=... node gerador/espelho.js --entrada /tmp/bases --saida espelho
+// =====================================================================
+"use strict";
+const fs = require("fs"), path = require("path"), crypto = require("crypto");
+const { abrirPasta } = require("./excel");
+
+const arg = (n, p) => { const i = process.argv.indexOf("--" + n); return i >= 0 ? process.argv[i + 1] : p; };
+const ENTRADA = arg("entrada", "/tmp/bases"), SAIDA = arg("saida", "espelho");
+const SEGREDO = process.env.ESPELHO_CHAVE || "";
+const ITER = 200000, MAX_FOLHAS = 6;
+
+const sem = v => String(v == null ? "" : v).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+function mat6(v) {
+  // no Espelho de ponto a matrícula "02 - 3050" virou data (01/02/3050): o ano é a matrícula
+  if (typeof v === "number" && v > 73051) {
+    const dt = new Date(Math.round((v - 25569) * 86400000));
+    if (dt.getUTCDate() === 1) return ("000000" + dt.getUTCFullYear()).slice(-6);
+  }
+  const t = String(v == null ? "" : v).trim(), p = t.match(/^\d{1,2}\s*-\s*(\d+)$/);
+  const dig = (p ? p[1] : t).replace(/\D/g, "");
+  return dig ? ("000000" + dig).slice(-6) : "";
+}
+const idDe = m => crypto.createHash("sha256").update("espelho|" + m).digest("hex").slice(0, 32);
+const dataIso = v => {
+  if (typeof v === "number" && v > 20000) return new Date(Math.round((v - 25569) * 86400000)).toISOString().slice(0, 10);
+  const b = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(String(v || "")); if (b) return `${b[3]}-${b[2]}-${b[1]}`;
+  const a = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || "")); return a ? a[0] : "";
+};
+const hora = v => {
+  if (v === "" || v == null) return "";
+  if (typeof v === "number") { const m = Math.round((v % 1) * 1440); return String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"); }
+  const t = /(\d{1,2}):(\d{2})/.exec(String(v)); return t ? t[1].padStart(2, "0") + ":" + t[2] : String(v).trim();
+};
+const txt = v => (v == null ? "" : String(v)).trim();
+const cpfDig = v => { const d = String(v == null ? "" : v).replace(/\D/g, ""); return d ? d.padStart(11, "0").slice(-11) : ""; };
+const nascTxt = v => { const i = dataIso(v); return i ? i.slice(8, 10) + i.slice(5, 7) + i.slice(0, 4) : ""; };   // ddmmaaaa
+
+async function abas(arq) {
+  const wb = await abrirPasta(fs.readFileSync(arq), path.basename(arq));
+  const r = {};
+  for (const ws of wb.getWorksheets()) { const u = ws.getUsedRange(true); r[sem(ws.getName())] = u ? u.getValues() : []; }
+  return r;
+}
+function tabela(v, obrig) {
+  const h = (v || []).findIndex(l => obrig.every(o => l.some(c => sem(c) === o)));
+  if (h < 0) return null;
+  const cab = v[h].map(sem);
+  return { col: (...ns) => { for (const n of ns) { const i = cab.indexOf(n); if (i >= 0) return i; } return -1; }, linhas: v.slice(h + 1) };
+}
+
+// ---------- criptografia (mesmo formato do WebCrypto: AES-GCM com a etiqueta no fim) ----------
+const b64 = b => Buffer.from(b).toString("base64");
+function trancar(chave, dados, iv = crypto.randomBytes(12)) {
+  const c = crypto.createCipheriv("aes-256-gcm", chave, iv);
+  return { iv: b64(iv), ct: b64(Buffer.concat([c.update(dados), c.final(), c.getAuthTag()])) };
+}
+function abrir(chave, ivB64, ctB64) {
+  try {
+    const b = Buffer.from(ctB64, "base64"), d = crypto.createDecipheriv("aes-256-gcm", chave, Buffer.from(ivB64, "base64"));
+    d.setAuthTag(b.subarray(b.length - 16));
+    return Buffer.concat([d.update(b.subarray(0, b.length - 16)), d.final()]);
+  } catch (x) { return null; }
+}
+const chaveDe = m => crypto.createHmac("sha256", SEGREDO).update("espelho|" + m).digest();         // K da pessoa (32 bytes)
+const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).digest("base64");   // a página prova que tinha a K
+
+(async () => {
+  if (!SEGREDO || SEGREDO.length < 16) { console.log("Espelho: falta o segredo ESPELHO_CHAVE (mín. 16 caracteres) no GitHub — nada feito."); process.exitCode = 1; return; }
+  const arqBH = path.join(ENTRADA, "bh.xlsx");
+  if (!fs.existsSync(arqBH)) { console.log("Espelho: sem bh.xlsx — nada a fazer."); return; }
+  const A = await abas(arqBH);
+
+  // ---- organograma: função + CPF + nascimento ----
+  const info = {};
+  const O = tabela(A["organograma"], ["matricula", "nome"]);
+  if (O) {
+    const cf = O.col("desc.funcao", "funcao", "cargo"), cc = O.col("c.p.f.", "cpf"), cn = O.col("data nasc.", "data nascimento", "nascimento");
+    const cms = [O.col("matricula_ponto"), O.col("espelho matricula"), O.col("matricula")].filter(i => i >= 0);
+    O.linhas.forEach(l => {
+      const x = { funcao: cf >= 0 ? txt(l[cf]) : "", cpf: cc >= 0 ? cpfDig(l[cc]) : "", nasc: cn >= 0 ? nascTxt(l[cn]) : "" };
+      cms.forEach(c => { const m = mat6(l[c]); if (m && !info[m]) info[m] = x; });
+    });
+  }
+
+  // ---- senhas criadas pelos colaboradores (aba ACESSOS_ESPELHO) ----
+  const senhas = {};
+  const S = tabela(A["acessos_espelho"], ["matricula_6", "chave"]);
+  if (S) {
+    const c = n => S.col(n);
+    S.linhas.forEach(l => {
+      const m = mat6(l[c("matricula_6")]); if (!m) return;
+      const w = { sal: txt(l[c("sal")]), iv: txt(l[c("iv")]), ct: txt(l[c("chave")]), prova: txt(l[c("prova")]), data: txt(l[c("data_alteracao")]) };
+      if (!w.sal || !w.iv || !w.ct) return;
+      if (w.prova !== prova(chaveDe(m), m, w.ct)) { console.log("Espelho: senha ignorada (prova inválida) de uma matrícula."); return; }
+      if (!senhas[m] || w.data > senhas[m].data) senhas[m] = w;
+    });
+  }
+
+  // ---- espelho (batidas) ----
+  const E = tabela(A["espelho de ponto"], ["matricula", "data"]);
+  if (!E) { console.log("Espelho: bh.xlsx sem a aba Espelho de ponto."); process.exitCode = 1; return; }
+  const c = n => E.col(n);
+  const K_ = { nome: c("nome"), mat: c("matricula"), cc: c("cc"), turno: c("turno"), sit: c("situacao"), adm: c("admissao"),
+    ini: c("periodo_ini"), fim: c("periodo_fim"), bh: c("banco_horas"), data: c("data"), dia: c("dia_semana"), dia2: c("dia"),
+    m: ["e1", "s1", "e2", "s2", "e3", "s3", "e4", "s4"].map(c), abono: c("abono"), he: c("he"), aus: c("ausencia"), jor: c("jornada"), obs: c("observacao") };
+  const pessoas = {};
+  for (const l of E.linhas) {
+    const m = mat6(l[K_.mat]), d = dataIso(l[K_.data]); if (!m || !d) continue;
+    const ini = dataIso(l[K_.ini]);
+    const p = pessoas[m] = pessoas[m] || {};
+    const f = p[ini] = p[ini] || {
+      cab: { nome: txt(l[K_.nome]), mat: "02 - " + m, funcao: (info[m] || {}).funcao || "", cc: txt(l[K_.cc]), turno: txt(l[K_.turno]), situacao: txt(l[K_.sit]),
+        admissao: dataIso(l[K_.adm]), ini, fim: dataIso(l[K_.fim]), bh: l[K_.bh] === "" || l[K_.bh] == null ? "" : Number(l[K_.bh]) },
+      dias: [] };
+    f.dias.push({ d, dia: txt(K_.dia >= 0 ? l[K_.dia] : l[K_.dia2]), m: K_.m.map(i => i >= 0 ? hora(l[i]) : ""),
+      abono: hora(l[K_.abono]), he: hora(l[K_.he]), aus: hora(l[K_.aus]), jor: hora(l[K_.jor]), obs: txt(l[K_.obs]) });
+  }
+
+  fs.mkdirSync(SAIDA, { recursive: true });
+  const feitos = new Set(); let gravados = 0, comSenha = 0, primeiro = 0, semAcesso = 0;
+  const todas = new Set([...Object.keys(pessoas), ...Object.keys(senhas)]);
+  for (const m of todas) {
+    const K = chaveDe(m), arq = path.join(SAIDA, idDe(m) + ".json");
+    // histórico: folhas que já estavam no arquivo (abre com a K)
+    let velho = null;
+    if (fs.existsSync(arq)) { try { const e = JSON.parse(fs.readFileSync(arq, "utf8")); const b = abrir(K, e.iv, e.ct); if (b) velho = { e, d: JSON.parse(b.toString("utf8")) }; } catch (x) {} }
+    const folhas = Object.assign({}, velho ? velho.d.folhas : {}, pessoas[m] || {});
+    const ks = Object.keys(folhas).sort().slice(-MAX_FOLHAS);
+    if (!ks.length) continue;
+    ks.forEach(k => folhas[k].dias.sort((a, b) => a.d.localeCompare(b.d)));
+    const novas = Object.fromEntries(ks.map(k => [k, folhas[k]]));
+
+    // como a pessoa entra
+    const w2 = senhas[m] ? { sal: senhas[m].sal, iv: senhas[m].iv, ct: senhas[m].ct } : null;
+    let w1 = null;
+    const inf = info[m] || {};
+    if (!w2 && inf.cpf && inf.nasc) {
+      // mantém o mesmo embrulho do arquivo anterior se CPF/nascimento não mudaram (evita regravar à toa)
+      const ant = velho && velho.e.w1;
+      if (ant && abrir(crypto.pbkdf2Sync(inf.cpf + "|" + inf.nasc, Buffer.from(ant.sal, "base64"), ITER, 32, "sha256"), ant.iv, ant.ct)) w1 = ant;
+      else { const sal = crypto.randomBytes(16); w1 = Object.assign({ sal: b64(sal) }, trancar(crypto.pbkdf2Sync(inf.cpf + "|" + inf.nasc, sal, ITER, 32, "sha256"), K)); }
+    }
+    if (!w1 && !w2) { semAcesso++; continue; }
+    w2 ? comSenha++ : primeiro++;
+    feitos.add(path.basename(arq));
+    if (velho && JSON.stringify(velho.d.folhas) === JSON.stringify(novas) && JSON.stringify(velho.e.w1 || null) === JSON.stringify(w1)
+        && JSON.stringify(velho.e.w2 || null) === JSON.stringify(w2)) continue;   // nada mudou
+    const dados = trancar(K, Buffer.from(JSON.stringify({ geradoEm: new Date().toISOString(), folhas: novas }), "utf8"));
+    const saida = { v: 2, it: ITER, iv: dados.iv, ct: dados.ct };
+    if (w2) saida.w2 = w2;
+    if (w1) saida.w1 = w1;
+    fs.writeFileSync(arq, JSON.stringify(saida));
+    gravados++;
+  }
+  let apagados = 0;
+  for (const f of fs.readdirSync(SAIDA)) if (/^[0-9a-f]{32}\.json$/.test(f) && !feitos.has(f)) { fs.unlinkSync(path.join(SAIDA, f)); apagados++; }
+  console.log(`Espelho: ${feitos.size} espelhos (${comSenha} com senha criada, ${primeiro} aguardando 1º acesso), ${gravados} regravados, ${apagados} apagados, ${semAcesso} sem CPF/nascimento no Organograma (não conseguem entrar).`);
+})().catch(e => { console.error("Espelho: erro", e); process.exitCode = 1; });

@@ -1,0 +1,6 @@
+{
+  "name": "espelho-ponto",
+  "private": true,
+  "description": "Gera o espelho de ponto individual (criptografado) a partir do bh.xlsx",
+  "dependencies": { "jszip": "3.10.1" }
+}
