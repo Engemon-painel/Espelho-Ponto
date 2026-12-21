@@ -95,7 +95,7 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
     const cms = [O.col("matricula"), O.col("espelho matricula")].filter(i => i >= 0), cnome = O.col("nome");
     O.linhas.forEach(l => {
       const x = { funcao: cf >= 0 ? txt(l[cf]) : "", cpf: cc >= 0 ? cpfDig(l[cc]) : "", nasc: cn >= 0 ? nascTxt(l[cn]) : "", nome: cnome >= 0 ? sem(l[cnome]) : "",
-        chefes: [O.col("supervisor")].filter(i => i >= 0).map(i => sem(l[i])).filter(Boolean) };
+        chefes: ["supervisor", "coordenador", "gerente"].map(n => O.col(n)).map(i => i >= 0 ? sem(l[i]) : "") };
       cms.forEach(c => { const m = mat6(l[c]); if (m && !info[m]) info[m] = x; });
     });
   }
@@ -105,8 +105,8 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
   const chefesBH = {};
   const B = tabela(A["controle_de_ponto - he - bh"], ["matricula_6", "supervisor"]);
   if (B) {
-    const cs = ["supervisor"].map(n => B.col(n)).filter(i => i >= 0);   // ALTERADO: gestor = supervisor
-    B.linhas.forEach(l => { const m = mat6(l[B.col("matricula_6")]); if (m) chefesBH[m] = cs.map(i => sem(l[i])).filter(Boolean); });
+    const col3 = ["supervisor", "coordenador", "gerente"].map(n => B.col(n));
+    B.linhas.forEach(l => { const m = mat6(l[B.col("matricula_6")]); if (m) chefesBH[m] = col3.map(i => i >= 0 ? sem(l[i]) : ""); });   // [sup, coord, ger]
   }
 
   // ---- senhas criadas pelos colaboradores (aba ACESSOS_ESPELHO) ----
@@ -205,7 +205,11 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
     fs.writeFileSync(arq, JSON.stringify(o));
   };
   const w2De = c => senhas[c] ? { sal: senhas[c].sal, iv: senhas[c].iv, ct: senhas[c].ct } : null;
-  const equipeDe = nomeG => Object.keys(membros).filter(x => membros[x].chefes.some(ch => ch.slice(0, 18) === nomeG.slice(0, 18)))
+  // Supervisor vê quem tem o nome dele como SUPERVISOR. Os nomes em AMPLIAR veem também onde aparecem como coordenador ou gerente.
+  const AMPLIAR = ["clayton claudio de lima"];
+  const igual = (a, b) => !!a && !!b && a.slice(0, 18) === b.slice(0, 18);
+  const equipeDe = nomeG => Object.keys(membros).filter(x => { const ch = membros[x].chefes || [];
+      return igual(ch[0], nomeG) || (AMPLIAR.some(a => igual(a, nomeG)) && (igual(ch[1], nomeG) || igual(ch[2], nomeG))); })
     .map(x => ({ nome: membros[x].nome, mat: "02 - " + x, id: membros[x].id, k: membros[x].k })).sort((a, b) => a.nome.localeCompare(b.nome));
 
   // nomes dos gestores (como aparecem no painel do BH)
