@@ -1,7 +1,8 @@
 # Espelho de ponto individual (repositório separado, NOVO 21/12/2026)
 # A cada hora confere se o bh.xlsx do Painel-dados (privado) mudou. Se mudou,
 # gera um arquivo trancado por colaborador em espelho/ e publica.
-# Segredos deste repositório: DADOS_TOKEN (ler o Painel-dados) e ESPELHO_CHAVE (frase fixa, nunca trocar).
+# Segredos deste repositório: DADOS_TOKEN (ler o Painel-dados), ESPELHO_CHAVE (frase fixa, nunca trocar)
+# e ESPELHO_ADM (CPF|ddmmaaaa do administrador, para o 1º acesso dele).
 name: Gerar espelho
 
 on:
@@ -51,6 +52,7 @@ jobs:
         if: steps.ver.outputs.gerar == 'sim'
         env:
           ESPELHO_CHAVE: ${{ secrets.ESPELHO_CHAVE }}
+          ESPELHO_ADM: ${{ secrets.ESPELHO_ADM }}
         run: |
           npm install --no-audit --no-fund --no-package-lock
           node espelho.js --entrada /tmp/bases --saida espelho
