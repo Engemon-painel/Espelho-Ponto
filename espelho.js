@@ -117,7 +117,7 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
   const E = tabela(A["espelho de ponto"], ["matricula", "data"]);
   if (!E) { console.log("Espelho: bh.xlsx sem a aba Espelho de ponto."); process.exitCode = 1; return; }
   const c = n => E.col(n);
-  const K_ = { nome: c("nome"), mat: c("matricula"), cc: c("cc"), turno: c("turno"), sit: c("situacao"), adm: c("admissao"),
+  const K_ = { nome: c("nome"), mat: c("matricula"), cc: c("cc"), turno: c("turno"), turnoDia: c("turno_dia"), sit: c("situacao"), adm: c("admissao"),
     ini: c("periodo_ini"), fim: c("periodo_fim"), bh: c("banco_horas"), data: c("data"), dia: c("dia_semana"), dia2: c("dia"),
     m: ["e1", "s1", "e2", "s2", "e3", "s3", "e4", "s4"].map(c), abono: c("abono"), he: c("he"), aus: c("ausencia"), jor: c("jornada"), obs: c("observacao") };
   const pessoas = {};
@@ -130,7 +130,7 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
         admissao: dataIso(l[K_.adm]), ini, fim: dataIso(l[K_.fim]), bh: l[K_.bh] === "" || l[K_.bh] == null ? "" : Number(l[K_.bh]) },
       dias: [] };
     f.dias.push({ d, dia: txt(K_.dia >= 0 ? l[K_.dia] : l[K_.dia2]), m: K_.m.map(i => i >= 0 ? hora(l[i]) : ""),
-      abono: hora(l[K_.abono]), he: hora(l[K_.he]), aus: hora(l[K_.aus]), jor: hora(l[K_.jor]), obs: txt(l[K_.obs]) });
+      abono: hora(l[K_.abono]), he: hora(l[K_.he]), t: K_.turnoDia >= 0 ? txt(l[K_.turnoDia]) : "", aus: hora(l[K_.aus]), jor: hora(l[K_.jor]), obs: txt(l[K_.obs]) });
   }
 
   fs.mkdirSync(SAIDA, { recursive: true });

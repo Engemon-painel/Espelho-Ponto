@@ -171,34 +171,54 @@
   $('#sair').onclick = () => { try { sessionStorage.removeItem('espM'); sessionStorage.removeItem('espK'); } catch (x) {} location.reload(); };
   $('#imprimir').onclick = () => window.print();
 
+  // ---- jornada do turno do dia e hora extra (NOVO) ----
+  const DIAS = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB'];
+  const semAc = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+  function previsto(turno, iso){
+    // ex.: "SEG A SEX - 07:00 AS 16:48" · "12X36 - 20:00 AS 08:00" · "SEG A QUI - 08:00 AS 18:00 | SEX 08:00 AS 17:00"
+    const w = new Date(iso + 'T12:00:00').getDay(), partes = semAc(turno).split('|');
+    const cabe = p => { const r = /\b(DOM|SEG|TER|QUA|QUI|SEX|SAB)\b(?:\s*A\s*(DOM|SEG|TER|QUA|QUI|SEX|SAB))?/.exec(p); if (!r) return true;
+      const i = DIAS.indexOf(r[1]), f = r[2] ? DIAS.indexOf(r[2]) : i; return i <= f ? (w >= i && w <= f) : (w >= i || w <= f); };
+    const p = partes.find(cabe) || partes[0] || '';
+    const h = /(\d{1,2}):(\d{2})\s*AS\s*(\d{1,2}):(\d{2})/.exec(p); if (!h) return null;
+    let span = (+h[3] * 60 + +h[4]) - (+h[1] * 60 + +h[2]); if (span <= 0) span += 1440;
+    return span > 360 ? span - 60 : span;   // mais de 6h: 1h de intervalo
+  }
+  function trabalhado(m){
+    let t = 0;
+    for (let i = 0; i + 1 < m.length; i += 2) { const a = min(m[i]), b = min(m[i + 1]); if (!m[i] || !m[i + 1]) continue; t += b >= a ? b - a : b + 1440 - a; }
+    return t;
+  }
   function desenhar(){
     const f = D.folhas[$('#folha').value], c = f.cab;
     $('#quem').textContent = c.nome + ' · ' + c.mat;
     let he = 0, aus = 0, ab = 0;
     const linhas = f.dias.map(d => {
-      he += min(d.he); aus += min(d.aus); ab += min(d.abono);
+      const trab = trabalhado(d.m), prev = trab ? previsto(d.t || c.turno, d.d) : null;
+      const exc = prev != null ? trab - prev : 0, heCalc = exc > 10 ? exc : 0;   // tolerância de 10 min (CLT)
+      const heMin = d.he ? min(d.he) : heCalc;   // vale a H.E. do sistema de ponto; sem ela, a calculada pelo turno
+      d._trab = trab ? hm(trab) : ''; d._he = heMin ? hm(heMin) : ''; d._prev = prev != null ? hm(prev) : '';
+      he += heMin; aus += min(d.aus); ab += min(d.abono);
       const vazio = d.m.every(x => !x);
       const marcas = vazio && d.obs && /ausente/i.test(d.obs)
         ? `<td colspan="8" class="cen">** ${esc(d.obs)} **</td>`
         : d.m.map(x => `<td>${esc(x)}</td>`).join('');
       const obs = vazio && d.obs && /ausente/i.test(d.obs) ? '' : (d.obs ? '** ' + esc(d.obs) + ' **' : '');
-      return `<tr><td>${br(d.d)}</td><td>${esc(d.dia)}</td>${marcas}<td>${esc(d.abono)}</td><td>${esc(d.he)}</td><td>${esc(d.aus)}</td><td>${esc(d.jor)}</td><td class="obs">${obs}</td></tr>`;
+      return `<tr><td>${br(d.d)}</td><td>${esc(d.dia)}</td>${marcas}<td>${esc(d.abono)}</td><td>${esc(d._prev)}</td><td><b>${esc(d._trab)}</b></td><td style="${d._he ? 'color:#b45309;font-weight:700' : ''}">${esc(d._he)}</td><td>${esc(d.aus)}</td><td class="obs">${obs}</td></tr>`;
     }).join('');
     $('#conteudo').innerHTML = `<div class="folha">
-      <div class="titulo"><div class="t">Espelho do Ponto ${br(c.ini)} - ${br(c.fim)}</div><div class="c">Consulta em ${new Date().toLocaleString('pt-BR')}<br>Dados de ${new Date(D.geradoEm).toLocaleString('pt-BR')}</div></div>
+      <div class="titulo"><div class="t">Espelho do Ponto ${br(c.ini)} - ${br(c.fim)}</div><div class="c">Consulta em ${new Date().toLocaleString('pt-BR')}</div></div>
       <div class="cab">
-        <div><b>Empresa:</b> ENGEMON</div><div><b>Nome:</b> ${esc(c.nome)}</div><div><b>Admissão:</b> ${br(c.admissao)}</div>
-        <div><b>Matrícula:</b> ${esc(c.mat)}</div><div><b>C.C.:</b> ${esc(c.cc)}</div><div><b>Sit.:</b> ${esc(c.situacao || 'NORMAL')}</div>
-        <div><b>Função:</b> ${esc(c.funcao || '—')}</div><div style="grid-column:span 2"><b>Turno:</b> ${esc(c.turno)}</div>
+        <div><b>Nome:</b> ${esc(c.nome)}</div><div><b>Função:</b> ${esc(c.funcao || '—')}</div><div><b>Atualizado em:</b> ${new Date(D.geradoEm).toLocaleString('pt-BR')}</div>
       </div>
       <table><thead><tr><th>Data</th><th>Dia</th><th>1a E.</th><th>1a S.</th><th>2a E.</th><th>2a S.</th><th>3a E.</th><th>3a S.</th><th>4a E.</th><th>4a S.</th>
-        <th>Abono</th><th>H.E.</th><th>Absent.</th><th>Jornada</th><th>Observação</th></tr></thead>
+        <th>Abono</th><th>Jornada prevista</th><th>Horas no dia</th><th>H.E.</th><th>Absent.</th><th>Observação</th></tr></thead>
         <tbody>${linhas}</tbody>
-        <tfoot><tr><td colspan="10" style="text-align:right;font-weight:700">Totais do período</td><td><b>${ab ? hm(ab) : ''}</b></td><td><b>${hm(he)}</b></td><td><b>${hm(aus)}</b></td><td></td><td></td></tr></tfoot>
+        <tfoot><tr><td colspan="10" style="text-align:right;font-weight:700">Totais do período</td><td><b>${ab ? hm(ab) : ''}</b></td><td></td><td></td><td><b>${hm(he)}</b></td><td><b>${hm(aus)}</b></td><td></td></tr></tfoot>
       </table>
       <div class="rod"><div class="h">Banco de Horas</div><div class="h">H.E. no período</div><div class="h">Ausências no período</div><div class="h">Saldo Atual</div>
         <div>&nbsp;</div><div>${hm(he)}</div><div>${hm(aus)}</div><div><b>${bhTxt(c.bh)}</b></div></div>
-      <div class="nota">Documento para consulta, gerado a partir do sistema de ponto. Em caso de divergência, vale o espelho oficial do RH.</div>
+      <div class="nota">Horas no dia = soma das batidas. H.E. = a do sistema de ponto; quando o sistema não traz, o que passou da jornada prevista do turno do dia (horário do turno menos 1h de intervalo), com tolerância de 10 minutos. Documento para consulta: em caso de divergência, vale o espelho oficial do RH.</div>
     </div>`;
   }
 })();
