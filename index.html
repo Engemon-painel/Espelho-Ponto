@@ -51,7 +51,7 @@
 <div id="login"><form id="fLogin" autocomplete="on">
   <h2>Meu espelho de ponto</h2>
   <p id="lgTxt">Entre com o seu CPF e a senha que você criou. Cada colaborador vê só o próprio espelho.</p>
-  <label for="cpf">CPF</label><input id="cpf" inputmode="numeric" placeholder="000.000.000-00" autocomplete="username">
+  <label for="cpf">CPF <span style="font-weight:400;color:#64748b">(supervisor: código de 6 números)</span></label><input id="cpf" inputmode="numeric" placeholder="000.000.000-00" autocomplete="username">
   <div id="campoSenha"><label for="senha">Senha</label><input id="senha" type="password" autocomplete="current-password"></div>
   <div id="campos1" style="display:none">
     <label for="nasc">Data de nascimento</label><input id="nasc" type="date">
@@ -65,8 +65,10 @@
 <div id="app" style="display:none">
   <div class="topo">
     <b>🕒 Meu espelho de ponto</b><span class="esp" id="quem"></span>
+    <select id="equipe" style="display:none"></select>
     <label>Folha: <select id="folha"></select></label>
     <button class="bt" id="imprimir">🖨 Imprimir / salvar PDF</button>
+    <button class="bt2" id="btGest" style="display:none">🛡 Supervisores</button>
     <button class="bt2" id="btSenha">🔑 Criar / trocar senha</button>
     <button class="bt2" id="sair">Sair</button>
   </div>
@@ -85,7 +87,7 @@
   const min = h => { const m = /^(\d+):(\d{2})$/.exec(h || ''); return m ? (+m[1]) * 60 + (+m[2]) : 0; };
   const hm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
   const bhTxt = v => v === '' || v == null ? '—' : Number(v).toFixed(2).replace('.', ',');
-  let D = null, K = null, MAT = '', MODO = 'senha';
+  let D = null, K = null, MAT = '', MODO = 'senha', CPF = '', MEU = null, EQ = null;
   const FLUXO = 'https://defaultc54e138a79f54294aa9bb004cf8d7f.f7.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/05/workflows/c543ddf154d648c79b86fb6191c44377/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=dtmz5AkW_myFfa3v7OG_VGqXggeIukyWjsjiKe3571U';
   const u8 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const tob64 = buf => { const u = new Uint8Array(buf); let t = ''; u.forEach(x => t += String.fromCharCode(x)); return btoa(t); };
@@ -94,10 +96,11 @@
   const aesK = raw => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
   const cpf11 = v => { const d = String(v || '').replace(/\D/g, ''); return d.length >= 9 && d.length <= 11 ? d.padStart(11, '0') : ''; };
   async function arquivo(cpf){
-    const c = cpf11(cpf); if (!c) throw new Error('Digite o CPF (11 números).');
-    const id = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('espelho-cpf|' + c))).slice(0, 32);
+    const dig = String(cpf || '').replace(/\D/g, ''), gestor = /^9\d{5}$/.test(dig);
+    const c = gestor ? dig : cpf11(cpf); if (!c) throw new Error('Digite o CPF (11 números) ou o código de supervisor (6 números).');
+    const id = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode((gestor ? 'espelho-cod|' : 'espelho-cpf|') + c))).slice(0, 32);
     const r = await fetch('espelho/' + id + '.json?t=' + Date.now(), { cache: 'no-store' });
-    if (!r.ok) throw new Error('CPF não encontrado no espelho de ponto. Fale com o PCP.');
+    if (!r.ok) throw new Error(gestor ? 'Código de supervisor sem senha liberada. Peça ao ADM para definir a sua senha.' : 'CPF não encontrado no espelho de ponto. Fale com o PCP.');
     return { c, e: await r.json() };
   }
   async function desembrulhar(w, chave){ try { return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8(w.iv) }, chave, u8(w.ct))); } catch (x) { return null; } }
@@ -119,14 +122,76 @@
     return { c, raw, e };
   }
   async function mostrar(r, guardar){
-    D = await abrirDados(r.e, r.raw); K = r.raw; MAT = D.mat;
+    D = await abrirDados(r.e, r.raw); K = r.raw; MAT = D.mat; CPF = r.c; MEU = D;
     if (guardar) try { sessionStorage.setItem('espM', r.c); sessionStorage.setItem('espK', tob64(r.raw)); } catch (x) {}
     $('#login').style.display = 'none'; $('#app').style.display = '';
-    const ks = Object.keys(D.folhas).sort().reverse();
-    $('#folha').innerHTML = ks.map(k => `<option value="${k}">${br(D.folhas[k].cab.ini)} a ${br(D.folhas[k].cab.fim)}</option>`).join('');
-    $('#folha').onchange = desenhar; desenhar();
+    trocarDados(D);
+    carregarEquipe();
     if (!r.e.w2) formSenha('Bem-vindo! Para os próximos acessos, crie a sua senha agora (mínimo 6 caracteres). Depois disso o CPF não serve mais para entrar.');
   }
+  function trocarDados(novo){
+    D = novo;
+    const ks = Object.keys(D.folhas || {}).sort().reverse();
+    $('#folha').innerHTML = ks.map(k => `<option value="${k}">${br(D.folhas[k].cab.ini)} a ${br(D.folhas[k].cab.fim)}</option>`).join('');
+    $('#folha').parentElement.style.display = ks.length ? '' : 'none';
+    $('#folha').onchange = desenhar; desenhar();
+  }
+  // ---- gestores: equipe (NOVO) ----
+  async function carregarEquipe(){
+    try {
+      const id = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('espelho-equipe|' + MAT))).slice(0, 32);
+      const r = await fetch('espelho/' + id + '.json?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;
+      const e = await r.json();
+      EQ = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8(e.iv) }, await aesK(K), u8(e.ct))));
+      const sel = $('#equipe');
+      sel.innerHTML = `<option value="">👤 Meu espelho</option>` + EQ.equipe.map((x, i) => `<option value="${i}">${esc(x.nome)}</option>`).join('');
+      sel.style.display = ''; sel.title = (EQ.perfil === 'ADM' ? 'Administrador: todos' : 'Minha equipe') + ' (' + EQ.equipe.length + ')';
+      sel.options[0].textContent = (EQ.perfil === 'ADM' ? '🛡 Todos (' : '👥 Minha equipe (') + EQ.equipe.length + ') · meu espelho';
+      sel.onchange = async () => {
+        if (sel.value === '') { $('#btSenha').style.display = ''; trocarDados(MEU); return; }
+        const x = EQ.equipe[+sel.value];
+        try {
+          const rr = await fetch('espelho/' + x.id + '.json?t=' + Date.now(), { cache: 'no-store' });
+          if (!rr.ok) throw new Error('Espelho não encontrado.');
+          const ee = await rr.json();
+          $('#btSenha').style.display = 'none';
+          trocarDados(JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8(ee.iv) }, await aesK(u8(x.k)), u8(ee.ct)))));
+        } catch (er) { $('#conteudo').innerHTML = '<div class="aviso">Não consegui abrir o espelho de ' + esc(x.nome) + '. Ele aparece na próxima atualização.</div>'; }
+      };
+      if (EQ.gestores) $('#btGest').style.display = '';
+      if (!Object.keys(MEU.folhas || {}).length && EQ.equipe.length) { sel.value = '0'; sel.onchange(); }
+    } catch (x) {}
+  }
+  // ---- ADM: senha inicial dos gestores (NOVO) ----
+  async function enviarSenha(cod, kRaw, senha){
+    const sal = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = tob64(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await pbkdf(senha, sal, 200000), kRaw));
+    const hk = await crypto.subtle.importKey('raw', kRaw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const prova = tob64(await crypto.subtle.sign('HMAC', hk, new TextEncoder().encode(cod + '|' + ct)));
+    const r = await fetch(FLUXO, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify({ acao: 'ESPELHO_SENHA', matricula: '02 - ' + cod, sal: tob64(sal), iv: tob64(iv), chave: ct, prova }) });
+    if (!r.ok) throw new Error('O envio falhou (' + r.status + ').');
+    let j = null; try { j = await r.json(); } catch (x) {}
+    if (j && j.ok === false) throw new Error(j.erro || 'Não foi possível gravar.');
+  }
+  $('#btGest').onclick = () => {
+    const g = EQ.gestores || [];
+    $('#conteudo').innerHTML = `<div class="folha" style="font-family:'Segoe UI',Arial,sans-serif;font-size:13px">
+      <h2 style="margin:0 0 4px;color:#1b365d">🛡 Supervisores (do painel de pendências do BH)</h2>
+      <p style="margin:0 0 10px;color:#64748b">O supervisor entra com o <b>código</b> + a senha que você definir aqui. Depois ele pode trocar a senha. Para resetar, defina de novo. Vale na próxima atualização (de hora em hora).</p>
+      <table><thead><tr><th>Supervisor</th><th>Código</th><th>Equipe</th><th>Situação</th><th>Senha inicial</th></tr></thead><tbody>
+      ${g.map((x, i) => `<tr><td><b>${esc(x.nome)}</b></td><td style="font-family:Consolas,monospace;font-size:14px"><b>${x.cod}</b></td><td>${x.qtd} pessoas</td>
+        <td>${x.ativo ? '✅ com senha' : '⏳ sem senha'}</td>
+        <td><input type="password" data-i="${i}" placeholder="mín. 6" style="width:110px;padding:3px 6px"> <button data-i="${i}" class="gOk" style="padding:3px 10px;cursor:pointer">Definir</button> <span data-m="${i}"></span></td></tr>`).join('')}
+      </tbody></table></div>`;
+    document.querySelectorAll('.gOk').forEach(bt => bt.onclick = async () => {
+      const i = +bt.dataset.i, inp = document.querySelector('input[data-i="' + i + '"]'), msg = document.querySelector('span[data-m="' + i + '"]');
+      if (inp.value.length < 6) { msg.textContent = 'mín. 6 caracteres'; return; }
+      msg.textContent = 'salvando…';
+      try { await enviarSenha(g[i].cod, u8(g[i].k), inp.value); inp.value = ''; msg.textContent = '✅ salva (vale na próxima atualização)'; }
+      catch (e) { msg.textContent = '❌ ' + e.message; }
+    });
+  };
   function formSenha(msg){
     const p = $('#painelSenha'); p.style.display = '';
     p.innerHTML = `<b>🔑 ${esc(msg || 'Criar / trocar a minha senha')}</b><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">
@@ -190,7 +255,9 @@
     return t;
   }
   function desenhar(){
-    const f = D.folhas[$('#folha').value], c = f.cab;
+    const f = D.folhas[$('#folha').value];
+    if (!f) { $('#quem').textContent = D.nome || ''; $('#conteudo').innerHTML = '<div class="aviso">Você não tem espelho de ponto próprio. Escolha uma pessoa na lista da equipe, no topo.</div>'; return; }
+    const c = f.cab;
     $('#quem').textContent = c.nome + ' · ' + c.mat;
     let he = 0, aus = 0, ab = 0;
     const linhas = f.dias.map(d => {

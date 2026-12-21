@@ -94,9 +94,19 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
     // ALTERADO: só Matrícula / Espelho Matricula (a Matricula_ponto aponta para outra pessoa em vários casos)
     const cms = [O.col("matricula"), O.col("espelho matricula")].filter(i => i >= 0), cnome = O.col("nome");
     O.linhas.forEach(l => {
-      const x = { funcao: cf >= 0 ? txt(l[cf]) : "", cpf: cc >= 0 ? cpfDig(l[cc]) : "", nasc: cn >= 0 ? nascTxt(l[cn]) : "", nome: cnome >= 0 ? sem(l[cnome]) : "" };
+      const x = { funcao: cf >= 0 ? txt(l[cf]) : "", cpf: cc >= 0 ? cpfDig(l[cc]) : "", nasc: cn >= 0 ? nascTxt(l[cn]) : "", nome: cnome >= 0 ? sem(l[cnome]) : "",
+        chefes: [O.col("supervisor")].filter(i => i >= 0).map(i => sem(l[i])).filter(Boolean) };
       cms.forEach(c => { const m = mat6(l[c]); if (m && !info[m]) info[m] = x; });
     });
+  }
+
+  // ---- gestor de cada colaborador: aba "Controle_de_Ponto - HE - BH" (a mesma do painel de pendências do BH) ----
+  // (NOVO 21/12/2026) Supervisor por Matricula_6; se a pessoa não estiver lá, vale o Organograma.
+  const chefesBH = {};
+  const B = tabela(A["controle_de_ponto - he - bh"], ["matricula_6", "supervisor"]);
+  if (B) {
+    const cs = ["supervisor"].map(n => B.col(n)).filter(i => i >= 0);   // ALTERADO: gestor = supervisor
+    B.linhas.forEach(l => { const m = mat6(l[B.col("matricula_6")]); if (m) chefesBH[m] = cs.map(i => sem(l[i])).filter(Boolean); });
   }
 
   // ---- senhas criadas pelos colaboradores (aba ACESSOS_ESPELHO) ----
@@ -134,8 +144,8 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
   }
 
   fs.mkdirSync(SAIDA, { recursive: true });
-  const feitos = new Set(), porCpf = {}; let gravados = 0, comSenha = 0, primeiro = 0, semAcesso = 0, nomeDif = 0, duplicado = 0;
-  const todas = new Set([...Object.keys(pessoas), ...Object.keys(senhas)]);
+  const feitos = new Set(), porCpf = {}, membros = {}; let gravados = 0, comSenha = 0, primeiro = 0, semAcesso = 0, nomeDif = 0, duplicado = 0;
+  const todas = new Set(Object.keys(pessoas));
   for (const m of todas) {
     let inf = info[m] || {};
     // segurança: o nome do Organograma tem que bater com o do espelho (senão não libera)
@@ -166,6 +176,7 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
     if (!w1 && !w2) { semAcesso++; continue; }
     w2 ? comSenha++ : primeiro++;
     feitos.add(path.basename(arq));
+    membros[m] = { id: idDe(inf.cpf), nome: (Object.values(novas).slice(-1)[0] || {}).cab ? Object.values(novas).slice(-1)[0].cab.nome : "", chefes: chefesBH[m] || inf.chefes || [], k: K.toString("base64"), cpf: inf.cpf };
     if (velho && JSON.stringify(velho.d.folhas) === JSON.stringify(novas) && JSON.stringify(velho.e.w1 || null) === JSON.stringify(w1)
         && JSON.stringify(velho.e.w2 || null) === JSON.stringify(w2)) continue;   // nada mudou
     const dados = trancar(K, Buffer.from(JSON.stringify({ geradoEm: new Date().toISOString(), mat: m, folhas: novas }), "utf8"));
@@ -175,7 +186,64 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
     fs.writeFileSync(arq, JSON.stringify(saida));
     gravados++;
   }
+  // ================= GESTORES (ALTERADO 21/12/2026: sem planilha extra) =================
+  // Gestores = nomes da coluna Supervisor da aba Controle_de_Ponto - HE - BH (cada supervisor vê a equipe dele).
+  // Cada gestor tem um CÓDIGO (9xxxxx) e entra com código + senha. A senha inicial quem define é o ADM, na página.
+  // ADM: segredo ESPELHO_ADM do GitHub = "CPF|ddmmaaaa" (1º acesso com CPF + nascimento; depois cria a senha).
+  // Os pacotes (equipe) ficam trancados com a chave de quem pode abrir.
+  const idCod = c => crypto.createHash("sha256").update("espelho-cod|" + c).digest("hex").slice(0, 32);
+  const idEq = m => crypto.createHash("sha256").update("espelho-equipe|" + m).digest("hex").slice(0, 32);
+  const usados = new Set(Object.keys(pessoas));
+  const codigoDe = (txtBase) => { let n = parseInt(crypto.createHash("sha256").update("gestor|" + txtBase).digest("hex").slice(0, 8), 16) % 100000;
+    let c; do { c = "9" + String(n).padStart(5, "0"); n = (n + 1) % 100000; } while (usados.has(c)); usados.add(c); return c; };
+  const gravarSeMudou = (arq, K, corpoObj, extras) => {
+    const corpo = JSON.stringify(corpoObj);
+    try { const e = JSON.parse(fs.readFileSync(arq, "utf8")); const bb = abrir(K, e.iv, e.ct);
+      if (bb && bb.toString("utf8") === corpo && JSON.stringify(e.w1 || null) === JSON.stringify(extras.w1 || null) && JSON.stringify(e.w2 || null) === JSON.stringify(extras.w2 || null)) return; } catch (x) {}
+    const d = trancar(K, Buffer.from(corpo, "utf8")); const o = { v: 2, it: ITER, iv: d.iv, ct: d.ct };
+    if (extras.w2) o.w2 = extras.w2; if (extras.w1) o.w1 = extras.w1;
+    fs.writeFileSync(arq, JSON.stringify(o));
+  };
+  const w2De = c => senhas[c] ? { sal: senhas[c].sal, iv: senhas[c].iv, ct: senhas[c].ct } : null;
+  const equipeDe = nomeG => Object.keys(membros).filter(x => membros[x].chefes.some(ch => ch.slice(0, 18) === nomeG.slice(0, 18)))
+    .map(x => ({ nome: membros[x].nome, mat: "02 - " + x, id: membros[x].id, k: membros[x].k })).sort((a, b) => a.nome.localeCompare(b.nome));
+
+  // nomes dos gestores (como aparecem no painel do BH)
+  const nomesG = {};
+  if (B) { const cs = ["supervisor"].map(n => B.col(n)).filter(i => i >= 0);
+    B.linhas.forEach(l => cs.forEach(i => { const t = txt(l[i]).replace(/\s+/g, " "); if (t && !nomesG[sem(t)]) nomesG[sem(t)] = t; })); }
+  const gestores = Object.keys(nomesG).sort().map(k => {
+    const cod = codigoDe(k), K = chaveDe(cod), equipe = equipeDe(k);
+    const w2 = w2De(cod);
+    if (w2) {   // login do gestor (código + senha) só existe depois que o ADM define a senha
+      gravarSeMudou(path.join(SAIDA, idCod(cod) + ".json"), K, { mat: cod, nome: nomesG[k], folhas: {} }, { w2 });
+      feitos.add(idCod(cod) + ".json");
+    }
+    gravarSeMudou(path.join(SAIDA, idEq(cod) + ".json"), K, { perfil: "GESTOR", equipe }, {});
+    feitos.add(idEq(cod) + ".json");
+    return { nome: nomesG[k], cod, k: K.toString("base64"), qtd: equipe.length, ativo: !!w2 };
+  });
+
+  // ADM
+  let nGest = gestores.length;
+  const ADM = String(process.env.ESPELHO_ADM || "").split("|").map(x => x.trim());
+  const admCpf = cpfDig(ADM[0]), admNasc = String(ADM[1] || "").replace(/\D/g, "");
+  if (admCpf && admNasc.length === 8) {
+    const cod = codigoDe("adm|" + admCpf), K = chaveDe(cod), w2 = w2De(cod);
+    const arqL = path.join(SAIDA, idDe(admCpf) + ".json");
+    let w1 = null;
+    if (!w2) { let ant = null; try { ant = JSON.parse(fs.readFileSync(arqL, "utf8")).w1; } catch (x) {}
+      if (ant && abrir(crypto.pbkdf2Sync(admCpf + "|" + admNasc, Buffer.from(ant.sal, "base64"), ITER, 32, "sha256"), ant.iv, ant.ct)) w1 = ant;
+      else { const sal = crypto.randomBytes(16); w1 = Object.assign({ sal: b64(sal) }, trancar(crypto.pbkdf2Sync(admCpf + "|" + admNasc, sal, ITER, 32, "sha256"), K)); } }
+    gravarSeMudou(arqL, K, { mat: cod, nome: "Administrador", folhas: {} }, { w1, w2 });
+    feitos.add(idDe(admCpf) + ".json");
+    const todos = Object.keys(membros).map(x => ({ nome: membros[x].nome, mat: "02 - " + x, id: membros[x].id, k: membros[x].k })).sort((a, b) => a.nome.localeCompare(b.nome));
+    gravarSeMudou(path.join(SAIDA, idEq(cod) + ".json"), K, { perfil: "ADM", equipe: todos, gestores }, {});
+    feitos.add(idEq(cod) + ".json");
+    console.log(`Espelho: ADM ok (${todos.length} pessoas, ${gestores.length} gestores, ${gestores.filter(g => g.ativo).length} com senha).`);
+  } else console.log("Espelho: segredo ESPELHO_ADM não configurado (CPF|ddmmaaaa) — sem acesso de ADM.");
+
   let apagados = 0;
   for (const f of fs.readdirSync(SAIDA)) if (/^[0-9a-f]{32}\.json$/.test(f) && !feitos.has(f)) { fs.unlinkSync(path.join(SAIDA, f)); apagados++; }
-  console.log(`Espelho: ${feitos.size} espelhos (${comSenha} com senha criada, ${primeiro} aguardando 1º acesso), ${gravados} regravados, ${apagados} apagados, ${semAcesso} sem CPF/nascimento no Organograma (não conseguem entrar), ${nomeDif} com nome diferente no Organograma, ${duplicado} com CPF repetido.`);
+  console.log(`Espelho: ${feitos.size} espelhos (${comSenha} com senha criada, ${primeiro} aguardando 1º acesso), ${gravados} regravados, ${apagados} apagados, ${semAcesso} sem CPF/nascimento no Organograma (não conseguem entrar), ${nomeDif} com nome diferente no Organograma, ${duplicado} com CPF repetido, ${nGest} gestores.`);
 })().catch(e => { console.error("Espelho: erro", e); process.exitCode = 1; });
