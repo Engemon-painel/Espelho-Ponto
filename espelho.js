@@ -13,6 +13,7 @@
 //       w1 = K trancada com CPF + data de nascimento     (só enquanto ela não criou a senha)
 //   Sem a senha (ou, no 1º acesso, sem CPF + nascimento) o arquivo não abre.
 // Guarda até 6 folhas por pessoa.
+// ALTERADO (21/12/2026): o colaborador entra com CPF (1º acesso: CPF + nascimento; depois: CPF + senha).
 // Uso: ESPELHO_CHAVE=... node gerador/espelho.js --entrada /tmp/bases --saida espelho
 // =====================================================================
 "use strict";
@@ -35,7 +36,7 @@ function mat6(v) {
   const dig = (p ? p[1] : t).replace(/\D/g, "");
   return dig ? ("000000" + dig).slice(-6) : "";
 }
-const idDe = m => crypto.createHash("sha256").update("espelho|" + m).digest("hex").slice(0, 32);
+const idDe = cpf => crypto.createHash("sha256").update("espelho-cpf|" + cpf).digest("hex").slice(0, 32);   // ALTERADO: o arquivo é achado pelo CPF
 const dataIso = v => {
   if (typeof v === "number" && v > 20000) return new Date(Math.round((v - 25569) * 86400000)).toISOString().slice(0, 10);
   const b = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(String(v || "")); if (b) return `${b[3]}-${b[2]}-${b[1]}`;
@@ -90,9 +91,10 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
   const O = tabela(A["organograma"], ["matricula", "nome"]);
   if (O) {
     const cf = O.col("desc.funcao", "funcao", "cargo"), cc = O.col("c.p.f.", "cpf"), cn = O.col("data nasc.", "data nascimento", "nascimento");
-    const cms = [O.col("matricula_ponto"), O.col("espelho matricula"), O.col("matricula")].filter(i => i >= 0);
+    // ALTERADO: só Matrícula / Espelho Matricula (a Matricula_ponto aponta para outra pessoa em vários casos)
+    const cms = [O.col("matricula"), O.col("espelho matricula")].filter(i => i >= 0), cnome = O.col("nome");
     O.linhas.forEach(l => {
-      const x = { funcao: cf >= 0 ? txt(l[cf]) : "", cpf: cc >= 0 ? cpfDig(l[cc]) : "", nasc: cn >= 0 ? nascTxt(l[cn]) : "" };
+      const x = { funcao: cf >= 0 ? txt(l[cf]) : "", cpf: cc >= 0 ? cpfDig(l[cc]) : "", nasc: cn >= 0 ? nascTxt(l[cn]) : "", nome: cnome >= 0 ? sem(l[cnome]) : "" };
       cms.forEach(c => { const m = mat6(l[c]); if (m && !info[m]) info[m] = x; });
     });
   }
@@ -132,13 +134,20 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
   }
 
   fs.mkdirSync(SAIDA, { recursive: true });
-  const feitos = new Set(); let gravados = 0, comSenha = 0, primeiro = 0, semAcesso = 0;
+  const feitos = new Set(), porCpf = {}; let gravados = 0, comSenha = 0, primeiro = 0, semAcesso = 0, nomeDif = 0, duplicado = 0;
   const todas = new Set([...Object.keys(pessoas), ...Object.keys(senhas)]);
   for (const m of todas) {
-    const K = chaveDe(m), arq = path.join(SAIDA, idDe(m) + ".json");
+    let inf = info[m] || {};
+    // segurança: o nome do Organograma tem que bater com o do espelho (senão não libera)
+    const nomeEsp = sem(Object.values(pessoas[m] || {})[0] ? Object.values(pessoas[m])[0].cab.nome : "");
+    if (inf.nome && nomeEsp && inf.nome.slice(0, 18) !== nomeEsp.slice(0, 18)) { nomeDif++; inf = {}; }
+    if (!inf.cpf) { semAcesso++; continue; }
+    if (porCpf[inf.cpf]) { duplicado++; continue; }   // mesmo CPF em duas matrículas: fica a primeira
+    porCpf[inf.cpf] = m;   // sem CPF no Organograma: não tem como entrar
+    const K = chaveDe(m), arq = path.join(SAIDA, idDe(inf.cpf) + ".json");
     // histórico: folhas que já estavam no arquivo (abre com a K)
     let velho = null;
-    if (fs.existsSync(arq)) { try { const e = JSON.parse(fs.readFileSync(arq, "utf8")); const b = abrir(K, e.iv, e.ct); if (b) velho = { e, d: JSON.parse(b.toString("utf8")) }; } catch (x) {} }
+    if (fs.existsSync(arq)) { try { const e = JSON.parse(fs.readFileSync(arq, "utf8")); const b = abrir(K, e.iv, e.ct); if (b) { velho = { e, d: JSON.parse(b.toString("utf8")) }; if (velho.d.mat !== m) velho = null; } } catch (x) {} }
     const folhas = Object.assign({}, velho ? velho.d.folhas : {}, pessoas[m] || {});
     const ks = Object.keys(folhas).sort().slice(-MAX_FOLHAS);
     if (!ks.length) continue;
@@ -148,8 +157,7 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
     // como a pessoa entra
     const w2 = senhas[m] ? { sal: senhas[m].sal, iv: senhas[m].iv, ct: senhas[m].ct } : null;
     let w1 = null;
-    const inf = info[m] || {};
-    if (!w2 && inf.cpf && inf.nasc) {
+    if (!w2 && inf.nasc) {
       // mantém o mesmo embrulho do arquivo anterior se CPF/nascimento não mudaram (evita regravar à toa)
       const ant = velho && velho.e.w1;
       if (ant && abrir(crypto.pbkdf2Sync(inf.cpf + "|" + inf.nasc, Buffer.from(ant.sal, "base64"), ITER, 32, "sha256"), ant.iv, ant.ct)) w1 = ant;
@@ -160,7 +168,7 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
     feitos.add(path.basename(arq));
     if (velho && JSON.stringify(velho.d.folhas) === JSON.stringify(novas) && JSON.stringify(velho.e.w1 || null) === JSON.stringify(w1)
         && JSON.stringify(velho.e.w2 || null) === JSON.stringify(w2)) continue;   // nada mudou
-    const dados = trancar(K, Buffer.from(JSON.stringify({ geradoEm: new Date().toISOString(), folhas: novas }), "utf8"));
+    const dados = trancar(K, Buffer.from(JSON.stringify({ geradoEm: new Date().toISOString(), mat: m, folhas: novas }), "utf8"));
     const saida = { v: 2, it: ITER, iv: dados.iv, ct: dados.ct };
     if (w2) saida.w2 = w2;
     if (w1) saida.w1 = w1;
@@ -169,5 +177,5 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
   }
   let apagados = 0;
   for (const f of fs.readdirSync(SAIDA)) if (/^[0-9a-f]{32}\.json$/.test(f) && !feitos.has(f)) { fs.unlinkSync(path.join(SAIDA, f)); apagados++; }
-  console.log(`Espelho: ${feitos.size} espelhos (${comSenha} com senha criada, ${primeiro} aguardando 1º acesso), ${gravados} regravados, ${apagados} apagados, ${semAcesso} sem CPF/nascimento no Organograma (não conseguem entrar).`);
+  console.log(`Espelho: ${feitos.size} espelhos (${comSenha} com senha criada, ${primeiro} aguardando 1º acesso), ${gravados} regravados, ${apagados} apagados, ${semAcesso} sem CPF/nascimento no Organograma (não conseguem entrar), ${nomeDif} com nome diferente no Organograma, ${duplicado} com CPF repetido.`);
 })().catch(e => { console.error("Espelho: erro", e); process.exitCode = 1; });

@@ -50,11 +50,10 @@
 <body>
 <div id="login"><form id="fLogin" autocomplete="on">
   <h2>Meu espelho de ponto</h2>
-  <p id="lgTxt">Entre com a sua matrícula e a senha que você criou. Cada colaborador vê só o próprio espelho.</p>
-  <label for="mat">Matrícula</label><input id="mat" inputmode="numeric" placeholder="ex.: 6853" autocomplete="username">
+  <p id="lgTxt">Entre com o seu CPF e a senha que você criou. Cada colaborador vê só o próprio espelho.</p>
+  <label for="cpf">CPF</label><input id="cpf" inputmode="numeric" placeholder="000.000.000-00" autocomplete="username">
   <div id="campoSenha"><label for="senha">Senha</label><input id="senha" type="password" autocomplete="current-password"></div>
   <div id="campos1" style="display:none">
-    <label for="cpf">CPF</label><input id="cpf" inputmode="numeric" placeholder="000.000.000-00" autocomplete="off">
     <label for="nasc">Data de nascimento</label><input id="nasc" type="date">
   </div>
   <div id="erro"></div>
@@ -93,34 +92,35 @@
   const pbkdf = async (txt, salB, it) => { const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(txt), 'PBKDF2', false, ['deriveKey']);
     return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: salB, iterations: it, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']); };
   const aesK = raw => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
-  async function arquivo(mat){
-    const m = mat6(mat); if (!m) throw new Error('Digite a matrícula.');
-    const id = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('espelho|' + m))).slice(0, 32);
+  const cpf11 = v => { const d = String(v || '').replace(/\D/g, ''); return d.length >= 9 && d.length <= 11 ? d.padStart(11, '0') : ''; };
+  async function arquivo(cpf){
+    const c = cpf11(cpf); if (!c) throw new Error('Digite o CPF (11 números).');
+    const id = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('espelho-cpf|' + c))).slice(0, 32);
     const r = await fetch('espelho/' + id + '.json?t=' + Date.now(), { cache: 'no-store' });
-    if (!r.ok) throw new Error('Matrícula não encontrada no espelho de ponto.');
-    return { m, e: await r.json() };
+    if (!r.ok) throw new Error('CPF não encontrado no espelho de ponto. Fale com o PCP.');
+    return { c, e: await r.json() };
   }
   async function desembrulhar(w, chave){ try { return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8(w.iv) }, chave, u8(w.ct))); } catch (x) { return null; } }
   async function abrirDados(e, raw){ return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8(e.iv) }, await aesK(raw), u8(e.ct)))); }
-  async function entrarSenha(mat, senha){
-    const { m, e } = await arquivo(mat);
+  async function entrarSenha(cpf, senha){
+    const { c, e } = await arquivo(cpf);
     if (!e.w2) throw new Error('Você ainda não criou a sua senha (ou ela ainda não foi atualizada). Use "Primeiro acesso".');
     const raw = await desembrulhar(e.w2, await pbkdf(senha, u8(e.w2.sal), e.it));
-    if (!raw) throw new Error('Matrícula ou senha incorretas.');
-    return { m, raw, e };
+    if (!raw) throw new Error('CPF ou senha incorretos.');
+    return { c, raw, e };
   }
-  async function entrarPrimeiro(mat, cpf, nasc){
-    const { m, e } = await arquivo(mat);
+  async function entrarPrimeiro(cpf, nasc){
+    const { c, e } = await arquivo(cpf);
     if (!e.w1) throw new Error('Você já criou a sua senha. Entre com ela. Esqueceu? Peça ao PCP para liberar o primeiro acesso de novo.');
-    const c = String(cpf || '').replace(/\D/g, '').padStart(11, '0'), n = String(nasc || '');
-    if (c.length !== 11 || !/^\d{4}-\d{2}-\d{2}$/.test(n)) throw new Error('Preencha o CPF e a data de nascimento.');
+    const n = String(nasc || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(n)) throw new Error('Preencha a data de nascimento.');
     const raw = await desembrulhar(e.w1, await pbkdf(c + '|' + n.slice(8, 10) + n.slice(5, 7) + n.slice(0, 4), u8(e.w1.sal), e.it));
     if (!raw) throw new Error('CPF ou data de nascimento não conferem com o cadastro.');
-    return { m, raw, e };
+    return { c, raw, e };
   }
   async function mostrar(r, guardar){
-    D = await abrirDados(r.e, r.raw); K = r.raw; MAT = r.m;
-    if (guardar) try { sessionStorage.setItem('espM', r.m); sessionStorage.setItem('espK', tob64(r.raw)); } catch (x) {}
+    D = await abrirDados(r.e, r.raw); K = r.raw; MAT = D.mat;
+    if (guardar) try { sessionStorage.setItem('espM', r.c); sessionStorage.setItem('espK', tob64(r.raw)); } catch (x) {}
     $('#login').style.display = 'none'; $('#app').style.display = '';
     const ks = Object.keys(D.folhas).sort().reverse();
     $('#folha').innerHTML = ks.map(k => `<option value="${k}">${br(D.folhas[k].cab.ini)} a ${br(D.folhas[k].cab.fim)}</option>`).join('');
@@ -157,17 +157,17 @@
   $('#btSenha').onclick = () => formSenha();
   $('#trocaModo').onclick = ev => { ev.preventDefault(); MODO = MODO === 'senha' ? 'primeiro' : 'senha';
     $('#campoSenha').style.display = MODO === 'senha' ? '' : 'none'; $('#campos1').style.display = MODO === 'senha' ? 'none' : '';
-    $('#lgTxt').textContent = MODO === 'senha' ? 'Entre com a sua matrícula e a senha que você criou. Cada colaborador vê só o próprio espelho.'
-      : 'Primeiro acesso: confirme quem você é com CPF e data de nascimento. Depois você cria a sua senha.';
+    $('#lgTxt').textContent = MODO === 'senha' ? 'Entre com o seu CPF e a senha que você criou. Cada colaborador vê só o próprio espelho.'
+      : 'Primeiro acesso: informe o seu CPF e a sua data de nascimento. Depois você cria a sua senha.';
     $('#trocaModo').textContent = MODO === 'senha' ? 'Primeiro acesso (criar minha senha)' : 'Já tenho senha'; $('#erro').textContent = ''; };
   $('#fLogin').addEventListener('submit', async ev => {
     ev.preventDefault(); $('#erro').textContent = 'Abrindo…';
-    try { await mostrar(MODO === 'senha' ? await entrarSenha($('#mat').value, $('#senha').value) : await entrarPrimeiro($('#mat').value, $('#cpf').value, $('#nasc').value), true);
-      $('#senha').value = ''; $('#cpf').value = ''; }
+    try { await mostrar(MODO === 'senha' ? await entrarSenha($('#cpf').value, $('#senha').value) : await entrarPrimeiro($('#cpf').value, $('#nasc').value), true);
+      $('#senha').value = ''; }
     catch (x) { $('#erro').textContent = x.message; }
   });
   (async () => { try { const m = sessionStorage.getItem('espM'), k = sessionStorage.getItem('espK');
-    if (m && k) { const { e } = await arquivo(m); await mostrar({ m, raw: u8(k), e }, false); } } catch (x) {} })();
+    if (m && k) { const { c, e } = await arquivo(m); await mostrar({ c, raw: u8(k), e }, false); } } catch (x) {} })();
   $('#sair').onclick = () => { try { sessionStorage.removeItem('espM'); sessionStorage.removeItem('espK'); } catch (x) {} location.reload(); };
   $('#imprimir').onclick = () => window.print();
 
