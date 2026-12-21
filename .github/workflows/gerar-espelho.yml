@@ -1,0 +1,67 @@
+# Espelho de ponto individual (repositório separado, NOVO 21/12/2026)
+# A cada hora confere se o bh.xlsx do Painel-dados (privado) mudou. Se mudou,
+# gera um arquivo trancado por colaborador em espelho/ e publica.
+# Segredos deste repositório: DADOS_TOKEN (ler o Painel-dados) e ESPELHO_CHAVE (frase fixa, nunca trocar).
+name: Gerar espelho
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gerar-espelho
+  cancel-in-progress: false
+
+jobs:
+  gerar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: O bh.xlsx mudou?
+        id: ver
+        env:
+          GH_TOKEN: ${{ secrets.DADOS_TOKEN }}
+        run: |
+          novo=$(gh api repos/${{ github.repository_owner }}/Painel-dados/releases/tags/bases --jq '.assets[] | select(.name=="bh.xlsx") | .updated_at')
+          antigo=$(cat .ultimo_bh 2>/dev/null || echo "")
+          echo "bh.xlsx no Painel-dados: $novo | último gerado: $antigo"
+          if [ -z "$novo" ]; then echo "Não achei o bh.xlsx (confira o DADOS_TOKEN)."; exit 1; fi
+          if [ "$novo" = "$antigo" ] && [ "${{ github.event_name }}" = "schedule" ]; then echo "gerar=nao" >> "$GITHUB_OUTPUT"; else echo "gerar=sim" >> "$GITHUB_OUTPUT"; fi
+          echo "$novo" > .ultimo_bh
+
+      - name: Baixar o bh.xlsx
+        if: steps.ver.outputs.gerar == 'sim'
+        env:
+          GH_TOKEN: ${{ secrets.DADOS_TOKEN }}
+        run: |
+          mkdir -p /tmp/bases
+          gh release download bases --repo "${{ github.repository_owner }}/Painel-dados" --dir /tmp/bases --clobber --pattern "bh.xlsx"
+
+      - name: Gerar os espelhos
+        if: steps.ver.outputs.gerar == 'sim'
+        env:
+          ESPELHO_CHAVE: ${{ secrets.ESPELHO_CHAVE }}
+        run: |
+          npm install --no-audit --no-fund --no-package-lock
+          node espelho.js --entrada /tmp/bases --saida espelho
+
+      - name: Publicar
+        if: steps.ver.outputs.gerar == 'sim'
+        run: |
+          git config user.name "gerador-espelho"
+          git config user.email "gerador-espelho@users.noreply.github.com"
+          git add -A -- espelho .ultimo_bh
+          if git diff --cached --quiet; then echo "Nada mudou."; exit 0; fi
+          git commit -m "Espelho de ponto atualizado"
+          for i in 1 2 3; do git pull --rebase && git push && exit 0; sleep 5; done
+          exit 1
