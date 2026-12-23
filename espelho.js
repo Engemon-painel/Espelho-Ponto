@@ -207,15 +207,24 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
   const w2De = c => senhas[c] ? { sal: senhas[c].sal, iv: senhas[c].iv, ct: senhas[c].ct } : null;
   // Supervisor vê quem tem o nome dele como SUPERVISOR. Os nomes em AMPLIAR veem também onde aparecem como coordenador ou gerente.
   const AMPLIAR = ["clayton claudio de lima"];
+  // (NOVO 23/12/2026) VER_TUDO: nomes que veem TODOS os colaboradores, igual ao ADM (ex.: a coordenadora).
+  //   Escreva o nome como está no BH (coluna Supervisor, Coordenador ou Gerente), entre aspas, separado por vírgula.
+  const VER_TUDO = ["Damares de Oliveira Penillo"].map(sem).filter(n => n && n !== "nome da coordenadora");
   const igual = (a, b) => !!a && !!b && a.slice(0, 18) === b.slice(0, 18);
   const equipeDe = nomeG => Object.keys(membros).filter(x => { const ch = membros[x].chefes || [];
+      if (VER_TUDO.some(a => igual(a, nomeG))) return true;   // vê todos
       return igual(ch[0], nomeG) || (AMPLIAR.some(a => igual(a, nomeG)) && (igual(ch[1], nomeG) || igual(ch[2], nomeG))); })
     .map(x => ({ nome: membros[x].nome, mat: "02 - " + x, id: membros[x].id, k: membros[x].k })).sort((a, b) => a.nome.localeCompare(b.nome));
 
   // nomes dos gestores (como aparecem no painel do BH)
   const nomesG = {};
   if (B) { const cs = ["supervisor"].map(n => B.col(n)).filter(i => i >= 0);
-    B.linhas.forEach(l => cs.forEach(i => { const t = txt(l[i]).replace(/\s+/g, " "); if (t && !nomesG[sem(t)]) nomesG[sem(t)] = t; })); }
+    B.linhas.forEach(l => cs.forEach(i => { const t = txt(l[i]).replace(/\s+/g, " "); if (t && !nomesG[sem(t)]) nomesG[sem(t)] = t; }));
+    // quem está em VER_TUDO entra na lista de gestores mesmo sendo coordenador/gerente (ganha código e senha)
+    const cs2 = ["coordenador", "gerente"].map(n => B.col(n)).filter(i => i >= 0);
+    B.linhas.forEach(l => cs2.forEach(i => { const t = txt(l[i]).replace(/\s+/g, " ");
+      if (t && VER_TUDO.some(a => igual(a, sem(t))) && !Object.keys(nomesG).some(k => igual(k, sem(t)))) nomesG[sem(t)] = t; })); }
+  VER_TUDO.forEach(a => { if (!Object.keys(nomesG).some(k => igual(k, a))) console.log("Espelho: VER_TUDO \"" + a + "\" não foi achado no BH (Supervisor/Coordenador/Gerente)."); });
   const gestores = Object.keys(nomesG).sort().map(k => {
     const cod = codigoDe(k), K = chaveDe(cod), equipe = equipeDe(k);
     const w2 = w2De(cod);
