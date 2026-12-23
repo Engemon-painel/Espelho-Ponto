@@ -150,9 +150,11 @@
       const rotulo0 = (EQ.perfil === 'ADM' ? '🛡 Todos (' : '👥 Minha equipe (') + EQ.equipe.length + ') · meu espelho';
       // filtro rápido: Todos · Só os meus · Equipe Claro
       const fe = $('#filtroEq'), nMeus = EQ.equipe.filter(x => x.meu).length, nClaro = EQ.equipe.filter(x => /claro/i.test(x.g || '')).length;
-      if (nMeus || nClaro) {
+      const grupos = {}; EQ.equipe.forEach(x => { const g = (x.g || '').trim(); if (g) grupos[g] = (grupos[g] || 0) + 1; });
+      if (EQ.perfil === 'ADM' || nMeus < EQ.equipe.length) {   // supervisor comum (todos são dele) não precisa do filtro
         fe.innerHTML = `<option value="">👥 Todos (${EQ.equipe.length})</option>` + (nMeus ? `<option value="meus">⭐ Só os meus (${nMeus})</option>` : '') +
-          (nClaro ? `<option value="claro">📡 Equipe Claro (${nClaro})</option>` : '');
+          `<option value="claro">📡 Equipe Claro (${nClaro})</option>` +
+          Object.keys(grupos).sort().map(g => `<option value="g:${esc(g)}">🏷 ${esc(g)} (${grupos[g]})</option>`).join('');
         fe.style.display = ''; fe.onchange = () => { montar(busca.value); };
       }
       const montar = (filtro) => {
@@ -160,6 +162,7 @@
         const idx = EQ.equipe.map((x, i) => i).filter(i => {
           if (fq === 'meus' && !EQ.equipe[i].meu) return false;
           if (fq === 'claro' && !/claro/i.test(EQ.equipe[i].g || '')) return false;
+          if (fq.startsWith('g:') && (EQ.equipe[i].g || '').trim() !== fq.slice(2)) return false;
           if (!f) return true;
           const x = EQ.equipe[i], md = String(x.mat || '').replace(/\D/g, '');
           return norm(x.nome).includes(f) || (fd && md.includes(fd));
