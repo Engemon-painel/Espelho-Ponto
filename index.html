@@ -65,6 +65,7 @@
 <div id="app" style="display:none">
   <div class="topo">
     <b>🕒 Meu espelho de ponto</b><span class="esp" id="quem"></span>
+    <select id="filtroEq" style="display:none;padding:6px 8px;border:1px solid #c9d1dc;border-radius:8px;font:inherit"></select>
     <input id="busca" type="search" placeholder="🔎 Nome ou matrícula" style="display:none;padding:6px 10px;border:1px solid #c9d1dc;border-radius:8px;font:inherit;width:190px">
     <select id="equipe" style="display:none"></select>
     <label>Folha: <select id="folha"></select></label>
@@ -147,15 +148,24 @@
       const sel = $('#equipe');
       const norm = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
       const rotulo0 = (EQ.perfil === 'ADM' ? '🛡 Todos (' : '👥 Minha equipe (') + EQ.equipe.length + ') · meu espelho';
+      // filtro rápido: Todos · Só os meus · Equipe Claro
+      const fe = $('#filtroEq'), nMeus = EQ.equipe.filter(x => x.meu).length, nClaro = EQ.equipe.filter(x => /claro/i.test(x.g || '')).length;
+      if (nMeus || nClaro) {
+        fe.innerHTML = `<option value="">👥 Todos (${EQ.equipe.length})</option>` + (nMeus ? `<option value="meus">⭐ Só os meus (${nMeus})</option>` : '') +
+          (nClaro ? `<option value="claro">📡 Equipe Claro (${nClaro})</option>` : '');
+        fe.style.display = ''; fe.onchange = () => { montar(busca.value); };
+      }
       const montar = (filtro) => {
-        const f = norm(filtro).trim(), fd = f.replace(/\D/g, '');
+        const f = norm(filtro).trim(), fd = f.replace(/\D/g, ''), fq = fe.value;
         const idx = EQ.equipe.map((x, i) => i).filter(i => {
+          if (fq === 'meus' && !EQ.equipe[i].meu) return false;
+          if (fq === 'claro' && !/claro/i.test(EQ.equipe[i].g || '')) return false;
           if (!f) return true;
           const x = EQ.equipe[i], md = String(x.mat || '').replace(/\D/g, '');
           return norm(x.nome).includes(f) || (fd && md.includes(fd));
         });
         const atual = sel.value;
-        sel.innerHTML = `<option value="">${f ? '🔎 ' + idx.length + ' encontrado(s) · meu espelho' : rotulo0}</option>` +
+        sel.innerHTML = `<option value="">${f || fq ? '🔎 ' + idx.length + ' na lista · meu espelho' : rotulo0}</option>` +
           idx.map(i => `<option value="${i}">${esc(EQ.equipe[i].nome)} · ${esc(String(EQ.equipe[i].mat || '').replace(/^02 - /, ''))}</option>`).join('');
         if (idx.map(String).includes(atual)) sel.value = atual;
         return idx;
