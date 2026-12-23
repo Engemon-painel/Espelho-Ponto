@@ -95,7 +95,8 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
     const cms = [O.col("matricula"), O.col("espelho matricula")].filter(i => i >= 0), cnome = O.col("nome");
     O.linhas.forEach(l => {
       const x = { funcao: cf >= 0 ? txt(l[cf]) : "", cpf: cc >= 0 ? cpfDig(l[cc]) : "", nasc: cn >= 0 ? nascTxt(l[cn]) : "", nome: cnome >= 0 ? sem(l[cnome]) : "",
-        chefes: ["supervisor", "coordenador", "gerente"].map(n => O.col(n)).map(i => i >= 0 ? sem(l[i]) : "") };
+        chefes: ["supervisor", "coordenador", "gerente"].map(n => O.col(n)).map(i => i >= 0 ? sem(l[i]) : ""),
+        contrato: [O.col("contrato", "cliente", "operacao", "operação", "projeto"), O.col("centro de custo", "c.custo", "c. custo", "cc", "desc. c.custo", "desc.c.custo")].filter(i => i >= 0).map(i => txt(l[i])).filter(Boolean).join(" · ") };
       cms.forEach(c => { const m = mat6(l[c]); if (m && !info[m]) info[m] = x; });
     });
   }
@@ -176,7 +177,8 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
     if (!w1 && !w2) { semAcesso++; continue; }
     w2 ? comSenha++ : primeiro++;
     feitos.add(path.basename(arq));
-    membros[m] = { id: idDe(inf.cpf), nome: (Object.values(novas).slice(-1)[0] || {}).cab ? Object.values(novas).slice(-1)[0].cab.nome : "", chefes: chefesBH[m] || inf.chefes || [], k: K.toString("base64"), cpf: inf.cpf };
+    membros[m] = { id: idDe(inf.cpf), nome: (Object.values(novas).slice(-1)[0] || {}).cab ? Object.values(novas).slice(-1)[0].cab.nome : "", chefes: chefesBH[m] || inf.chefes || [], k: K.toString("base64"), cpf: inf.cpf,
+      grupo: [inf.contrato, ((Object.values(novas).slice(-1)[0] || {}).cab || {}).cc].filter(Boolean).join(" · ") };
     if (velho && JSON.stringify(velho.d.folhas) === JSON.stringify(novas) && JSON.stringify(velho.e.w1 || null) === JSON.stringify(w1)
         && JSON.stringify(velho.e.w2 || null) === JSON.stringify(w2)) continue;   // nada mudou
     const dados = trancar(K, Buffer.from(JSON.stringify({ geradoEm: new Date().toISOString(), mat: m, folhas: novas }), "utf8"));
@@ -211,10 +213,13 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
   //   Escreva o nome como está no BH (coluna Supervisor, Coordenador ou Gerente), entre aspas, separado por vírgula.
   const VER_TUDO = ["Damares de Oliveira Penillo"].map(sem).filter(n => n && n !== "nome da coordenadora");
   const igual = (a, b) => !!a && !!b && a.slice(0, 18) === b.slice(0, 18);
+  // item da lista: g = contrato / centro de custo (filtro "Equipe Claro"); meu = a pessoa tem o gestor como supervisor, coordenador ou gerente
+  const entrada = (x, nomeG) => { const mb = membros[x], o = { nome: mb.nome, mat: "02 - " + x, id: mb.id, k: mb.k, g: mb.grupo || "" };
+    if (nomeG && (mb.chefes || []).some(c => igual(c, nomeG))) o.meu = 1; return o; };
   const equipeDe = nomeG => Object.keys(membros).filter(x => { const ch = membros[x].chefes || [];
       if (VER_TUDO.some(a => igual(a, nomeG))) return true;   // vê todos
       return igual(ch[0], nomeG) || (AMPLIAR.some(a => igual(a, nomeG)) && (igual(ch[1], nomeG) || igual(ch[2], nomeG))); })
-    .map(x => ({ nome: membros[x].nome, mat: "02 - " + x, id: membros[x].id, k: membros[x].k })).sort((a, b) => a.nome.localeCompare(b.nome));
+    .map(x => entrada(x, nomeG)).sort((a, b) => a.nome.localeCompare(b.nome));
 
   // nomes dos gestores (como aparecem no painel do BH)
   const nomesG = {};
@@ -250,7 +255,7 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
       else { const sal = crypto.randomBytes(16); w1 = Object.assign({ sal: b64(sal) }, trancar(crypto.pbkdf2Sync(admCpf + "|" + admNasc, sal, ITER, 32, "sha256"), K)); } }
     gravarSeMudou(arqL, K, { mat: cod, nome: "Administrador", folhas: {} }, { w1, w2 });
     feitos.add(idDe(admCpf) + ".json");
-    const todos = Object.keys(membros).map(x => ({ nome: membros[x].nome, mat: "02 - " + x, id: membros[x].id, k: membros[x].k })).sort((a, b) => a.nome.localeCompare(b.nome));
+    const todos = Object.keys(membros).map(x => entrada(x, "")).sort((a, b) => a.nome.localeCompare(b.nome));
     gravarSeMudou(path.join(SAIDA, idEq(cod) + ".json"), K, { perfil: "ADM", equipe: todos, gestores }, {});
     feitos.add(idEq(cod) + ".json");
     console.log(`Espelho: ADM ok (${todos.length} pessoas, ${gestores.length} gestores, ${gestores.filter(g => g.ativo).length} com senha).`);
