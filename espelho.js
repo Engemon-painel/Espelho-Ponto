@@ -243,6 +243,21 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
     return { nome: nomesG[k], cod, k: K.toString("base64"), qtd: equipe.length, ativo: !!w2 };
   });
 
+  // NOVO (30/12/2026): o SUPERVISOR ENTRA COM O PRÓPRIO CPF (igual a qualquer colaborador: 1º acesso CPF + nascimento,
+  //   depois a senha que ele mesmo cria). A equipe dele fica trancada com a chave da MATRÍCULA dele — a página já
+  //   procura "espelho-equipe|<matrícula>" ao entrar. Não precisa mais o ADM definir senha nem usar código.
+  //   (o login por código + senha continua funcionando para quem já usa)
+  let gestCpf = 0; const gestSemCpf = [];
+  Object.keys(nomesG).forEach(k => {
+    const ms = Object.keys(membros).filter(x => igual(sem(membros[x].nome), k));
+    if (ms.length !== 1) { gestSemCpf.push(nomesG[k] + (ms.length > 1 ? " (nome repetido)" : "")); return; }
+    const m = ms[0];
+    gravarSeMudou(path.join(SAIDA, idEq(m) + ".json"), chaveDe(m), { perfil: "GESTOR", equipe: equipeDe(k) }, {});
+    feitos.add(idEq(m) + ".json");
+    gestCpf++;
+  });
+  console.log(`Espelho: ${gestCpf} supervisor(es) entram com o próprio CPF.` + (gestSemCpf.length ? ` Sem espelho/CPF próprio (só pelo código): ${gestSemCpf.join(", ")}.` : ""));
+
   // ADM
   let nGest = gestores.length;
   const ADM = String(process.env.ESPELHO_ADM || "").split("|").map(x => x.trim());
