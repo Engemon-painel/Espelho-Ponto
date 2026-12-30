@@ -120,7 +120,8 @@ const prova = (K, m, ct) => crypto.createHmac("sha256", K).update(m + "|" + ct).
       const w = { sal: txt(l[c("sal")]), iv: txt(l[c("iv")]), ct: txt(l[c("chave")]), prova: txt(l[c("prova")]), data: txt(l[c("data_alteracao")]) };
       if (!w.sal || !w.iv || !w.ct) return;
       if (w.prova !== prova(chaveDe(m), m, w.ct)) { console.log("Espelho: senha ignorada (prova inválida) de uma matrícula."); return; }
-      if (!senhas[m] || w.data > senhas[m].data) senhas[m] = w;
+      // ALTERADO (30/12/2026): ">=" — se definiu 2 vezes no mesmo minuto, vale a ÚLTIMA linha (antes ficava a primeira)
+      if (!senhas[m] || w.data >= senhas[m].data) senhas[m] = w;
     });
   }
 
